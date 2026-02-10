@@ -1,12 +1,12 @@
-import React, { createContext, useContext, useState, useEffect } from "react";
-import { supabase } from "../../utils/supabase-client";
-import { User } from "@supabase/supabase-js";
+import React, { createContext, useContext, useState, useEffect } from 'react';
+import { supabase, apiCall } from '../../utils/supabase-client';
+import { User } from '@supabase/supabase-js';
 
 interface UserProfile {
   id: string;
   email: string;
   name: string;
-  userType: "customer" | "driver" | "vendor";
+  userType: 'customer' | 'driver' | 'vendor';
   walletBalance: number;
   coins: number;
   isPlusUser: boolean;
@@ -17,12 +17,7 @@ interface AuthContextType {
   profile: UserProfile | null;
   loading: boolean;
   signIn: (email: string, password: string) => Promise<void>;
-  signUp: (
-    email: string,
-    password: string,
-    name: string,
-    userType?: "customer" | "driver" | "vendor"
-  ) => Promise<void>;
+  signUp: (email: string, password: string, name: string, userType?: string) => Promise<void>;
   signOut: () => Promise<void>;
   refreshProfile: () => Promise<void>;
 }
@@ -35,77 +30,54 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [loading, setLoading] = useState(true);
 
   const fetchProfile = async () => {
-    if (!user) return;
-
-    const { data, error } = await supabase
-      .from("profiles")
-      .select("*")
-      .eq("id", user.id)
-      .single();
-
-    if (!error) {
-      setProfile(data);
+    try {
+      const data = await apiCall('/auth/profile');
+      setProfile(data.profile);
+    } catch (error) {
+      console.error('Failed to fetch profile:', error);
     }
   };
 
   useEffect(() => {
+    // Check active session
     supabase.auth.getSession().then(({ data: { session } }) => {
       setUser(session?.user ?? null);
+      if (session?.user) {
+        fetchProfile();
+      }
       setLoading(false);
     });
 
-    const { data: { subscription } } =
-      supabase.auth.onAuthStateChange((_event, session) => {
-        setUser(session?.user ?? null);
-        if (!session) setProfile(null);
-      });
+    // Listen for auth changes
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+      setUser(session?.user ?? null);
+      if (session?.user) {
+        fetchProfile();
+      } else {
+        setProfile(null);
+      }
+    });
 
     return () => subscription.unsubscribe();
   }, []);
 
-  useEffect(() => {
-    if (user) fetchProfile();
-  }, [user]);
-
   const signIn = async (email: string, password: string) => {
-    const { error } = await supabase.auth.signInWithPassword({
-      email,
-      password,
-    });
+    const { error } = await supabase.auth.signInWithPassword({ email, password });
     if (error) throw error;
   };
 
-  const signUp = async (
-    email: string,
-    password: string,
-    name: string,
-    userType: "customer" | "driver" | "vendor" = "customer"
-  ) => {
-    // 1️⃣ Create auth user
-    const { data, error } = await supabase.auth.signUp({
-      email,
-      password,
+  const signUp = async (email: string, password: string, name: string, userType = 'customer') => {
+    const data = await apiCall('/auth/signup', {
+      method: 'POST',
+      body: JSON.stringify({ email, password, name, userType }),
     });
-
-    if (error || !data.user) throw error;
-
-    // 2️⃣ Create profile row
-    const { error: profileError } = await supabase.from("profiles").insert({
-      id: data.user.id,
-      email,
-      name,
-      userType,
-      walletBalance: 0,
-      coins: 0,
-      isPlusUser: false,
-    });
-
-    if (profileError) throw profileError;
+    
+    // Sign in after signup
+    await signIn(email, password);
   };
 
   const signOut = async () => {
     await supabase.auth.signOut();
-    setProfile(null);
   };
 
   const refreshProfile = async () => {
@@ -113,9 +85,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   return (
-    <AuthContext.Provider
-      value={{ user, profile, loading, signIn, signUp, signOut, refreshProfile }}
-    >
+    <AuthContext.Provider value={{ user, profile, loading, signIn, signUp, signOut, refreshProfile }}>
       {children}
     </AuthContext.Provider>
   );
@@ -123,8 +93,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
 export function useAuth() {
   const context = useContext(AuthContext);
-  if (!context) {
-    throw new Error("useAuth must be used within AuthProvider");
+  if (context === undefined) {
+    throw new Error('useAuth must be used within AuthProvider');
   }
   return context;
 }
